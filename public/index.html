@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="ExamLab — practice real exam questions from a curated question bank and ask an AI tutor to explain the ones you miss.">
+  <title>ExamLab — practice the paper, learn the reasoning</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,700;1,9..40,400&family=Fraunces:opsz,wght@9..144,500;9..144,650;9..144,750&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#app">Skip to content</a>
+  <header class="topbar">
+    <a class="brand" href="#/library" aria-label="ExamLab home">
+      <span class="brand-mark" aria-hidden="true">E<tspan>L</tspan></span>
+      <span class="brand-word">ExamLab</span>
+    </a>
+    <nav class="nav" aria-label="Main navigation">
+      <a href="#/library" data-nav="library">Question bank</a>
+      <a href="#/progress" data-nav="progress">My progress</a>
+      <a href="#/tutor" data-nav="tutor">Ask a tutor</a>
+    </nav>
+  </header>
+  <main id="app" tabindex="-1"></main>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

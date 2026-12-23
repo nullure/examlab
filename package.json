@@ -1,0 +1,18 @@
+{
+  "name": "examlab",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "seed": "node scripts/build-seed.mjs",
+    "test": "node scripts/build-seed.mjs && node --test tests/*.test.mjs",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:migrate": "wrangler d1 migrations apply examlab-db --remote",
+    "db:migrate:local": "wrangler d1 migrations apply examlab-db --local"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20261201.0",
+    "wrangler": "^4.0.0"
+  }
+}

@@ -1,0 +1,20 @@
+name = "examlab"
+main = "src/worker.ts"
+compatibility_date = "2026-12-01"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "examlab-db"
+database_id = "replace-with-your-d1-database-id"
+migrations_dir = "migrations"
+
+[vars]
+AI_PROVIDER = "leaflow"
+AI_MODEL = "deepseek-v4.1-flash"
+AI_BASE_URL = "https://llm.leaflow.cloud/v1"
