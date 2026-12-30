@@ -5,9 +5,12 @@ ExamLab is a Cloudflare-deployable exam practice app with a curated question ban
 ## What it does
 
 - **Question bank** — browse and filter exams by category or search; preview topics before starting.
-- **Practice sessions** — practice (untimed), timed (60 seconds per question) or adaptive (weak topics first).
-- **Grading and review** — every attempt is scored against the stored answer key and shows the worked explanation.
-- **Progress dashboard** — topic mastery bars, weak topics, recommendations, session history and learned facts.
+- **Practice sessions** — practice (untimed), timed (60 seconds per question), adaptive (weak topics first) or review (only flagged questions). Keyboard shortcuts `1–4`/`A–D`, `Enter` and arrow keys work during a session.
+- **Grading and review** — every attempt is scored against the stored answer key and shows the worked explanation. Past sessions reopen from the progress page for review.
+- **Flagged review notebook** — flag missed or tricky questions, save a note on each, and practise just that set later.
+- **Progress dashboard** — daily goal and 14-day activity strip, streak and best streak, topic mastery bars, weak topics, recommendations, session history and learned facts.
+- **Profile sync and backup** — copy the browser's learner sync code to continue on another device, or download a JSON backup of progress, attempts and flagged questions.
+- **PWA / offline shell** — installable with an app manifest, icons and a service worker that caches the shell and public question bank while keeping learner data network-only.
 - **AI tutor** — asks the configured model to explain a stored question in the learner's own context. It is explicitly instructed **never to generate a question paper or new exam questions**. Without an API key, or if the AI request fails, a deterministic explanation from the question bank is returned instead.
 - **Personal learning memory** — attempts and tutor doubts are stored as learner facts in D1. When `LONGMEMORY_URL` is configured, the tutor also recalls context from and ingests exchanges into a LongMemory server.
 
@@ -70,10 +73,16 @@ All responses are JSON. Learner identifiers are UUIDs generated in the browser a
 | GET | `/api/health` | Service status, exam and question counts |
 | GET | `/api/exams?category=` | Catalog with question counts and categories |
 | GET | `/api/exams/:id` | Exam metadata and questions without answers |
-| POST | `/api/attempts` | Start a session: `{learner, examId, count?, mode?}` |
+| POST | `/api/attempts` | Start a session: `{learner, examId, count?, mode?}`. `mode: "review"` uses flagged questions and needs no `examId` |
 | GET | `/api/attempts?learner=` | Recent attempts for a learner |
+| GET | `/api/attempts/:id?learner=` | Reopen a submitted attempt and its graded results |
 | POST | `/api/attempts/:id/submit` | Grade answers, update mastery, return explanations |
-| GET | `/api/progress?learner=` | Mastery, weak topics, recommendations, recent facts |
+| GET | `/api/progress?learner=` | Daily goal/activity, mastery, weak topics, recommendations, recent facts |
+| GET | `/api/bookmarks?learner=` | Flagged questions with notes, answers and explanations |
+| POST | `/api/bookmarks` | Add or update a flag: `{learner, questionId, note?}` |
+| DELETE | `/api/bookmarks/:questionId?learner=` | Remove a flag |
+| GET | `/api/settings?learner=` | Learner settings (default daily goal of 10 questions) |
+| POST | `/api/settings` | Update settings: `{learner, dailyGoal}` (1–500) |
 | POST | `/api/tutor/explain` | Explain a stored question: `{learner, questionId, message}` |
 | GET | `/api/tutor/history?learner=` | Recent tutor conversation for a learner |
 

@@ -94,6 +94,39 @@ const public_question = (item: QuestionRow): PublicQuestion => ({
   tags: parse_json_array(item.tags)
 });
 
+const DAY = 86_400_000;
+const day_key = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+
+const activity_summary = (
+  attempts: { submitted_at: number | null; total: number | null }[],
+  goal: number,
+  now = Date.now()
+) => {
+  const counts = new Map<string, number>();
+  for (const item of attempts) {
+    if (item.submitted_at === null || item.submitted_at === undefined) continue;
+    const day = day_key(Number(item.submitted_at));
+    const points = Math.max(1, Number(item.total) || 0);
+    counts.set(day, (counts.get(day) || 0) + points);
+  }
+  const today = day_key(now);
+  let offset = counts.has(today) ? 0 : 1;
+  let streak = 0;
+  while (counts.has(day_key(now - offset * DAY))) { streak++; offset++; }
+  let bestStreak = 0, running = 0, previous = -Infinity;
+  for (const key of [...counts.keys()].sort()) {
+    const at = Date.parse(`${key}T00:00:00Z`);
+    running = at - previous === DAY ? running + 1 : 1;
+    previous = at;
+    if (running > bestStreak) bestStreak = running;
+  }
+  const days = Array.from({ length: 14 }, (_, index) => {
+    const date = day_key(now - (13 - index) * DAY);
+    return { date, count: counts.get(date) || 0 };
+  });
+  return { today: counts.get(today) || 0, goal, streak, bestStreak, days };
+};
+
 const progress_for = async (db: Database, learner: string) => {
   const attempt_count = await row<{ n: number }>(db, 'select count(*) as n from attempts where learner = ? and submitted_at is not null', learner);
   const mastery_rows = await rows<{ topic: string; correct: number; total: number; updated_at: number }>(
@@ -132,12 +165,19 @@ const progress_for = async (db: Database, learner: string) => {
     const first_exam = await row<{ id: string; name: string }>(db, 'select id, name from exams order by name limit 1');
     if (first_exam) recommendations.push({ examId: first_exam.id, examName: first_exam.name, topic: 'All topics', accuracy: 0, reason: 'Start with a short mixed set to map your strengths' });
   }
+  const settings = await row<{ daily_goal: number }>(db, 'select daily_goal from learner_settings where learner = ?', learner);
+  const dailyGoal = Number(settings?.daily_goal) || 10;
+  const attempt_totals = await rows<{ submitted_at: number | null; total: number | null }>(
+    db, 'select submitted_at, total from attempts where learner = ? and submitted_at is not null', learner
+  );
   return {
     attempts: attempt_count?.n || 0,
     mastery,
     weakTopics,
     recommendations,
-    recentFacts
+    recentFacts,
+    dailyGoal,
+    activity: activity_summary(attempt_totals, dailyGoal)
   };
 };
 
@@ -273,7 +313,7 @@ export const handle = async (request: Request, env: Env): Promise<Response> => {
     const method = request.method.toUpperCase();
     const db = env?.DB;
     if (!db) return fail('database unavailable', 500);
-    if (method === 'OPTIONS') return new Response(null, { status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, authorization', 'access-control-allow-methods': 'GET, POST, OPTIONS' } });
+    if (method === 'OPTIONS') return new Response(null, { status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, authorization', 'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS' } });
 
     if (method === 'GET' && path === '/api/health') {
       const exams = await row<{ n: number }>(db, 'select count(*) as n from exams');
@@ -304,21 +344,31 @@ export const handle = async (request: Request, env: Env): Promise<Response> => {
       if (!body) return fail('invalid request body', 400);
       const { learner, examId, count, mode } = body;
       if (!valid_learner(learner)) return fail('invalid learner id', 400);
-      if (typeof examId !== 'string' || !examId) return fail('examId is required', 400);
+      const attempt_mode = mode === undefined ? 'practice' : mode;
+      if (attempt_mode !== 'practice' && attempt_mode !== 'timed' && attempt_mode !== 'adaptive' && attempt_mode !== 'review') return fail('invalid mode', 400);
       const requested_count = count === undefined ? 10 : count;
       if (typeof requested_count !== 'number' || !Number.isInteger(requested_count) || requested_count < 1 || requested_count > 50) return fail('count must be between 1 and 50', 400);
-      const attempt_mode = mode === undefined ? 'practice' : mode;
-      if (attempt_mode !== 'practice' && attempt_mode !== 'timed' && attempt_mode !== 'adaptive') return fail('invalid mode', 400);
-      const exam = await row<{ id: string }>(db, 'select id from exams where id = ?', examId);
-      if (!exam) return fail('exam not found', 404);
-      const selected = await select_questions(db, learner, examId, attempt_mode, requested_count);
-      if (!selected.length) return fail('no questions available', 409);
+      let attempt_exam_id = 'review';
+      let selected: QuestionRow[];
+      if (attempt_mode === 'review') {
+        selected = await rows<QuestionRow>(
+          db, 'select q.* from bookmarks b join questions q on q.id = b.question_id where b.learner = ? order by b.created_at desc limit ?', learner, requested_count
+        );
+        if (!selected.length) return fail('no bookmarked questions', 409);
+      } else {
+        if (typeof examId !== 'string' || !examId) return fail('examId is required', 400);
+        const exam = await row<{ id: string }>(db, 'select id from exams where id = ?', examId);
+        if (!exam) return fail('exam not found', 404);
+        attempt_exam_id = examId;
+        selected = await select_questions(db, learner, examId, attempt_mode, requested_count);
+        if (!selected.length) return fail('no questions available', 409);
+      }
       const id = crypto.randomUUID();
       const now = Date.now();
       const question_ids = selected.map(item => item.id);
-      await execute(db, 'insert into attempts (id, learner, exam_id, mode, started_at, question_ids) values (?, ?, ?, ?, ?, ?)', id, learner, examId, attempt_mode, now, JSON.stringify(question_ids));
+      await execute(db, 'insert into attempts (id, learner, exam_id, mode, started_at, question_ids) values (?, ?, ?, ?, ?, ?)', id, learner, attempt_exam_id, attempt_mode, now, JSON.stringify(question_ids));
       return json({
-        attempt: { id, examId, mode: attempt_mode, startedAt: now, total: selected.length, questions: selected.map(public_question) }
+        attempt: { id, examId: attempt_exam_id, mode: attempt_mode, startedAt: now, total: selected.length, questions: selected.map(public_question) }
       }, 201);
     }
 
@@ -339,6 +389,59 @@ export const handle = async (request: Request, env: Env): Promise<Response> => {
           score: item.score,
           total: item.total
         }))
+      });
+    }
+
+    const attempt_match = path.match(/^\/api\/attempts\/([^/]+)$/);
+    if (method === 'GET' && attempt_match) {
+      const learner = url.searchParams.get('learner');
+      if (!valid_learner(learner)) return fail('invalid learner id', 400);
+      const attempt_id = decodeURIComponent(attempt_match[1]);
+      const attempt = await row<{
+        id: string; learner: string; exam_id: string; mode: string; started_at: number;
+        submitted_at: number | null; duration_sec: number | null; score: number | null; total: number | null; question_ids: string;
+      }>(
+        db, 'select id, learner, exam_id, mode, started_at, submitted_at, duration_sec, score, total, question_ids from attempts where id = ?', attempt_id
+      );
+      if (!attempt || attempt.learner !== learner) return fail('attempt not found', 404);
+      if (attempt.submitted_at === null) return fail('attempt not submitted', 409);
+      const answer_rows = await rows<{ question_id: string; chosen: number | null; correct: number }>(
+        db, 'select question_id, chosen, correct from attempt_answers where attempt_id = ?', attempt_id
+      );
+      const answer_map = new Map(answer_rows.map(item => [item.question_id, item]));
+      const results = [];
+      for (const question_id of parse_json_array(attempt.question_ids)) {
+        const question = await row<QuestionRow>(db, 'select * from questions where id = ?', question_id);
+        if (!question) continue;
+        const stored = answer_map.get(question.id);
+        const chosen = stored?.chosen === undefined ? null : stored.chosen;
+        results.push({
+          questionId: question.id,
+          id: question.id,
+          examId: question.exam_id,
+          topic: question.topic,
+          difficulty: question.difficulty,
+          prompt: question.prompt,
+          options: parse_json_array(question.options),
+          hint: question.hint,
+          chosen,
+          correct: chosen !== null && chosen === question.answer,
+          answer: question.answer,
+          explanation: question.explanation
+        });
+      }
+      return json({
+        attempt: {
+          id: attempt.id,
+          examId: attempt.exam_id,
+          mode: attempt.mode,
+          startedAt: attempt.started_at,
+          submittedAt: attempt.submitted_at,
+          durationSec: attempt.duration_sec,
+          score: attempt.score,
+          total: attempt.total
+        },
+        results
       });
     }
 
@@ -388,6 +491,7 @@ export const handle = async (request: Request, env: Env): Promise<Response> => {
         results.push({
           questionId: question.id,
           id: question.id,
+          examId: question.exam_id,
           topic: question.topic,
           difficulty: question.difficulty,
           prompt: question.prompt,
@@ -408,7 +512,9 @@ export const handle = async (request: Request, env: Env): Promise<Response> => {
           'insert into mastery (learner, topic, correct, total, updated_at) values (?, ?, ?, ?, ?) on conflict(learner, topic) do update set correct = correct + excluded.correct, total = total + excluded.total, updated_at = excluded.updated_at'
         ).bind(learner, topic, stat.correct, stat.total, now))
       ]);
-      const fact_text = `Completed ${exam_name_cache.get(attempt.exam_id) || attempt.exam_id}: scored ${score}/${total}`;
+      const exam_row = await row<{ name: string }>(db, 'select name from exams where id = ?', attempt.exam_id);
+      const exam_label = exam_row?.name || (attempt.mode === 'review' ? 'Review session' : attempt.exam_id);
+      const fact_text = `Completed ${exam_label}: scored ${score}/${total}`;
       await execute(db, 'insert into learner_facts (learner, kind, text, created_at) values (?, ?, ?, ?)', learner, 'attempt', fact_text, now);
       return json({
         attempt: { id: attempt.id, examId: attempt.exam_id, mode: attempt.mode, score, total, submittedAt: now, durationSec: duration_sec },
@@ -420,6 +526,83 @@ export const handle = async (request: Request, env: Env): Promise<Response> => {
       const learner = url.searchParams.get('learner');
       if (!valid_learner(learner)) return fail('invalid learner id', 400);
       return json(await progress_for(db, learner));
+    }
+
+    if (method === 'GET' && path === '/api/bookmarks') {
+      const learner = url.searchParams.get('learner');
+      if (!valid_learner(learner)) return fail('invalid learner id', 400);
+      const bookmark_rows = await rows<{
+        question_id: string; note: string; created_at: number; prompt: string; answer: number;
+        explanation: string; topic: string; exam_id: string;
+      }>(
+        db,
+        `select b.question_id, b.note, b.created_at, q.prompt, q.answer, q.explanation, q.topic, q.exam_id
+         from bookmarks b join questions q on q.id = b.question_id
+         where b.learner = ? order by b.created_at desc`,
+        learner
+      );
+      return json({
+        bookmarks: bookmark_rows.map(item => ({
+          questionId: item.question_id,
+          note: item.note,
+          prompt: item.prompt,
+          answer: item.answer,
+          explanation: item.explanation,
+          topic: item.topic,
+          examId: item.exam_id,
+          createdAt: item.created_at
+        }))
+      });
+    }
+
+    if (method === 'POST' && path === '/api/bookmarks') {
+      const body = await read_body(request);
+      if (!body) return fail('invalid request body', 400);
+      if (!valid_learner(body.learner)) return fail('invalid learner id', 400);
+      if (typeof body.questionId !== 'string' || !body.questionId) return fail('questionId is required', 400);
+      if (body.note !== undefined && (typeof body.note !== 'string' || body.note.length > 1000)) return fail('note must be 1000 characters or fewer', 400);
+      const note = typeof body.note === 'string' ? body.note : '';
+      const question = await row<{ id: string }>(db, 'select id from questions where id = ?', body.questionId);
+      if (!question) return fail('question not found', 404);
+      const now = Date.now();
+      await execute(
+        db,
+        `insert into bookmarks (learner, question_id, note, created_at) values (?, ?, ?, ?)
+         on conflict(learner, question_id) do update set note = excluded.note`,
+        body.learner, question.id, note, now
+      );
+      return json({ bookmark: { questionId: question.id, note, createdAt: now } });
+    }
+
+    const bookmark_match = path.match(/^\/api\/bookmarks\/([^/]+)$/);
+    if (method === 'DELETE' && bookmark_match) {
+      const learner = url.searchParams.get('learner');
+      if (!valid_learner(learner)) return fail('invalid learner id', 400);
+      const question_id = decodeURIComponent(bookmark_match[1]);
+      await execute(db, 'delete from bookmarks where learner = ? and question_id = ?', learner, question_id);
+      return json({ ok: true });
+    }
+
+    if (method === 'GET' && path === '/api/settings') {
+      const learner = url.searchParams.get('learner');
+      if (!valid_learner(learner)) return fail('invalid learner id', 400);
+      const settings = await row<{ daily_goal: number; updated_at: number }>(db, 'select daily_goal, updated_at from learner_settings where learner = ?', learner);
+      return json({ settings: { dailyGoal: Number(settings?.daily_goal) || 10, updatedAt: settings?.updated_at || null } });
+    }
+
+    if (method === 'POST' && path === '/api/settings') {
+      const body = await read_body(request);
+      if (!body) return fail('invalid request body', 400);
+      if (!valid_learner(body.learner)) return fail('invalid learner id', 400);
+      const goal = body.dailyGoal;
+      if (typeof goal !== 'number' || !Number.isInteger(goal) || goal < 1 || goal > 500) return fail('dailyGoal must be between 1 and 500', 400);
+      const now = Date.now();
+      await execute(
+        db,
+        'insert into learner_settings (learner, daily_goal, updated_at) values (?, ?, ?) on conflict(learner) do update set daily_goal = excluded.daily_goal, updated_at = excluded.updated_at',
+        body.learner, goal, now
+      );
+      return json({ ok: true, settings: { dailyGoal: goal, updatedAt: now } });
     }
 
     if (method === 'POST' && path === '/api/tutor/explain') {
@@ -478,5 +661,3 @@ export const handle = async (request: Request, env: Env): Promise<Response> => {
   }
 };
 
-// Small helper kept outside routing to avoid extra queries during submit facts.
-const exam_name_cache = new Map<string, string>();
